@@ -58,30 +58,70 @@ export class ServidorCorreos {
 
   enviar(emailRemitente: string, correo: Correo): ResultadoEnvio {
     const gestorRemitente = this.obtenerGestor(emailRemitente);
+    this.validarRemitente(emailRemitente, correo);
+    this.validarEntregaPosible(correo);
     gestorRemitente.enviar(correo);
     return this.distribuirADestinatarios(correo);
   }
 
   enviarBorrador(emailRemitente: string, idBorrador: string): ResultadoEnvio {
     const gestorRemitente = this.obtenerGestor(emailRemitente);
+    const borrador = gestorRemitente.obtenerBorrador(idBorrador);
+    if (!borrador) {
+      throw new Error(`No se encontro el borrador con id "${idBorrador}".`);
+    }
+    // Valida antes de mover el borrador a Enviados, asi un error no deja el envio a medias
+    const correoPrevio = borrador.aCorreo();
+    this.validarRemitente(emailRemitente, correoPrevio);
+    this.validarEntregaPosible(correoPrevio);
+
     const correoEnviado = gestorRemitente.enviarBorrador(idBorrador);
     return this.distribuirADestinatarios(correoEnviado);
+  }
+
+  // Impide que un usuario envie un correo haciendose pasar por otro
+  private validarRemitente(emailRemitente: string, correo: Correo): void {
+    if (correo.remitente.correo !== emailRemitente.trim().toLowerCase()) {
+      throw new Error(
+        `El remitente del correo ("${correo.remitente.correo}") no coincide con el usuario que lo envia ("${emailRemitente}").`
+      );
+    }
+  }
+
+  // Comprueba antes de entregar que ningun destinatario ya tenga un correo con ese ID,
+  // para que el envio sea "todo o nada" y no quede entregado solo a una parte
+  private validarEntregaPosible(correo: Correo): void {
+    for (const email of this.destinatariosUnicos(correo)) {
+      const cuenta = this.cuentas.get(email);
+      if (cuenta && cuenta.gestor.obtenerUbicacion(correo.id)) {
+        throw new Error(
+          `El destinatario "${email}" ya tiene un correo con ID "${correo.id}".`
+        );
+      }
+    }
+  }
+
+  // Quita destinatarios repetidos y al propio remitente (su copia ya queda en Enviados)
+  private destinatariosUnicos(correo: Correo): string[] {
+    const remitente = correo.remitente.correo.toLowerCase();
+    const unicos = new Set(correo.destinatarios.map((d) => d.correo.toLowerCase()));
+    unicos.delete(remitente);
+    return Array.from(unicos);
   }
 
   private distribuirADestinatarios(correo: Correo): ResultadoEnvio {
     const entregados: string[] = [];
     const noRegistrados: string[] = [];
 
-    for (const destinatario of correo.destinatarios) {
-      const clave = destinatario.correo.toLowerCase();
-      const cuentaDestino = this.cuentas.get(clave);
+    for (const email of this.destinatariosUnicos(correo)) {
+      const cuentaDestino = this.cuentas.get(email);
 
       if (cuentaDestino) {
         // Entrega una copia independiente para que las acciones de un usuario no afecten a los demas
         cuentaDestino.gestor.recibir(correo.clonar());
-        entregados.push(destinatario.correo);
+        entregados.push(email);
       } else {
-        noRegistrados.push(destinatario.correo);
+        noRegistrados.push(email);
       }
     }
 
